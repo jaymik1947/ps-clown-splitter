@@ -33,9 +33,32 @@ body {
 }
 
 /* ---------- header ---------- */
-.hd { padding: 2px 2px 8px 2px; flex: 0 0 auto; }
+.hd {
+  padding: 2px 2px 8px 2px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+.hdtext { flex: 1 1 auto; min-width: 0; }
 .hd .t1 { font-size: 13px; font-weight: 600; letter-spacing: .4px; }
 .hd .t2 { font-size: 11px; color: var(--dim); margin-top: 2px; }
+
+.hdbtn {
+  flex: 0 0 auto;
+  margin-left: 8px;
+  height: 22px;
+  padding: 0 10px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--txt);
+  background: var(--bg3);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.hdbtn:hover { background: var(--bg4); }
+.hdbtn:disabled { opacity: .45; cursor: default; }
 
 /* ---------- card ---------- */
 .card {
@@ -241,3 +264,42 @@ input.c-name {
 .logline.ok { color: var(--ok); }
 .logline.warn { color: var(--warn); }
 .logline.err { color: var(--err); }
+
+/* ---------- list footer / manual colour ---------- */
+.lfoot {
+  flex: 0 0 auto;
+  border-top: 1px solid var(--line);
+  padding: 5px 6px;
+}
+
+.ghostbtn {
+  width: 100%;
+  height: 24px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--dim);
+  background: transparent;
+  border: 1px dashed #4a4a4a;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.ghostbtn:hover:not(:disabled) { color: var(--txt); border-color: var(--acc); }
+.ghostbtn:disabled { opacity: .4; cursor: default; }
+
+input.c-hex {
+  width: 78px;
+  height: 21px;
+  flex: 0 0 auto;
+  margin-right: 6px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  background: #1b1b1b;
+  border: 1px solid #4a4a4a;
+  color: var(--txt);
+}
+input.c-hex:focus { border-color: var(--acc); }
+input.c-hex.bad { border-color: var(--err); color: #ffb3b3; }
+
+.c-manual { background: #262626; }
+.c-manual .m1 { font-size: 10px; color: var(--dim); }
