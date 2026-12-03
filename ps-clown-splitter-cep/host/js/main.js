@@ -88,11 +88,15 @@
 
   var STATE = {
     docId: null,
+    docKey: null,
     layers: [],
     picked: [],
     busy: false,
     docW: 0,
-    docH: 0
+    docH: 0,
+    clownPx: null,
+    thumbW: 0,
+    thumbH: 0
   };
 
   var FRAG_RUN = 2.0;
@@ -181,7 +185,12 @@
   }
 
   function refreshLayers(verbose) {
-    return evalJSON('CS.scanLayers()').then(function (info) {
+    return evalScript('CS.docKey()')
+      .then(function (key) {
+        STATE.docKey = key;
+        return evalJSON('CS.scanLayers()');
+      })
+      .then(function (info) {
       STATE.docW = info.docW || 0;
       STATE.docH = info.docH || 0;
       STATE.layers = info.layers || [];
@@ -484,7 +493,7 @@
       contiguous: $('optContig').checked,
       antialias: $('optAA').checked,
       group: $('optGroup').checked,
-      hideClown: $('optHideClown').checked
+      hidePass: $('optHideClown').checked
     };
   }
 
@@ -549,6 +558,11 @@
       })
       .then(function (pair) {
         var res = clusterColors(pair.clownPx, pair.rgbaPx, s.merge, s.minPct);
+
+        // 留着缩略图，手动添加色块时要在里面找取样点
+        STATE.clownPx = pair.clownPx;
+        STATE.thumbW = res.w || pair.clownPx.w;
+        STATE.thumbH = res.h || pair.clownPx.h;
 
         // 魔棒要点在色块实心处：把缩略图坐标按比例映射回文档坐标
         var imgW = res.w || pair.clownPx.w;
@@ -635,6 +649,8 @@
     var groupId = -1;
     var clownWasVisible = true;
     var rgbaWasVisible = true;
+    var passGroupId = -1;
+    var passGroupWasVisible = true;
     var ok = 0, fail = 0;
 
     evalScript('CS.beginSplit(' + clownId + ',' + rgbaId + ',' + jsStr('Clown Split') + ',' + (s.group ? 'true' : 'false') + ')')
@@ -644,12 +660,24 @@
         groupId = b.groupId;
         clownWasVisible = b.clownWasVisible !== false;
         rgbaWasVisible = b.rgbaWasVisible !== false;
+        passGroupId = b.passGroupId || -1;
+        passGroupWasVisible = b.passGroupWasVisible !== false;
         log('分组：' + (groupId > 0 ? 'Clown Split  (#' + groupId + ')' : '不分组'));
+        if (passGroupId > 0) {
+          log('clown 在「' + (b.passGroupName || '父组') + '」里，结束时会按选项处理整组');
+        }
 
         // 串行跑，进度能实时刷
         var chain = Promise.resolve();
         chosen.forEach(function (c, idx) {
           chain = chain.then(function () {
+            if (c.docX === undefined || c.docX === null || c.docX < 0) {
+              fail++;
+              log('(' + (idx + 1) + '/' + chosen.length + ') ' +
+                  (c.name || rgbHex(c.r, c.g, c.b)) +
+                  ' 失败：没有取样点，把色值改成 clown 里存在的颜色', 'err');
+              return;
+            }
             var cfg = {
               clownId: clownId,
               rgbaId: rgbaId,
@@ -684,7 +712,13 @@
       })
       .then(function () {
         return evalScript('CS.endSplit(' + clownId + ',' + rgbaId + ',' +
-          (s.hideClown ? 1 : 0) + ',' + (clownWasVisible ? 1 : 0) + ',' + (rgbaWasVisible ? 1 : 0) + ')');
+          (s.hidePass ? 1 : 0) + ',' +
+          (clownWasVisible ? 1 : 0) + ',' + (rgbaWasVisible ? 1 : 0) + ',' +
+          passGroupId + ',' + (passGroupWasVisible ? 1 : 0) + ')');
+      })
+      .then(function (s3) {
+        var e = JSON.parse(s3);
+        if (e && e.hidGroup) log('已隐藏 Render Passes 组');
       })
       .then(function () {
         log('完成：成功 ' + ok + ' 层，失败 ' + fail + ' 层', ok ? 'ok' : 'warn');
@@ -702,6 +736,123 @@
      列表
      ============================================================ */
 
+  /* ============================================================
+     手动添加色块
+     默认取 PS 当前前景色（在 clown 上吸一下就行），
+     然后在缩略图里找这个颜色的实心点，作为魔棒取样点。
+     ============================================================ */
+
+  function thumbToDocX(x) {
+    var sx = (STATE.docW && STATE.thumbW) ? STATE.docW / STATE.thumbW : 1;
+    return Math.round(x * sx + sx / 2);
+  }
+
+  function thumbToDocY(y) {
+    var sy = (STATE.docH && STATE.thumbH) ? STATE.docH / STATE.thumbH : 1;
+    return Math.round(y * sy + sy / 2);
+  }
+
+  function locateColor(px, r, g, b) {
+    if (!px) return null;
+    var w = px.w, h = px.h, d = px.data;
+    var fallback = null;
+    for (var y = 1; y < h - 1; y++) {
+      var row = y * w;
+      for (var x = 1; x < w - 1; x++) {
+        var i = (row + x) * 4;
+        if (d[i + 3] < 8) continue;
+        var dr = d[i] - r, dg = d[i + 1] - g, db = d[i + 2] - b;
+        var dd = dr * dr + dg * dg + db * db;
+        if (dd > 400) continue;
+        if (isInterior(d, w, h, x, y, r, g, b)) return [x, y];
+        if (fallback === null) fallback = [x, y];
+      }
+    }
+    return fallback;
+  }
+
+  function syncAddBtn() {
+    var btn = $('addColorBtn');
+    if (btn) btn.disabled = STATE.busy || !STATE.clownPx;
+  }
+
+  function addManualColor() {
+    if (STATE.busy) return;
+    if (!STATE.clownPx) {
+      log('先点「① 分析色块」，手动添加要在 clown 缩略图里找取样点', 'warn');
+      return;
+    }
+    evalScript('CS.foregroundHex()')
+      .then(function (hex) {
+        var s = String(hex || '').replace(/^#/, '').trim();
+        if (/^[0-9a-fA-F]{6}$/.test(s)) {
+          pushManual(parseInt(s.substr(0, 2), 16),
+                     parseInt(s.substr(2, 2), 16),
+                     parseInt(s.substr(4, 2), 16));
+        } else {
+          pushManual(128, 128, 128);
+        }
+      })
+      .catch(function () {
+        pushManual(128, 128, 128);
+      });
+  }
+
+  function pushManual(r, g, b) {
+    var pt = locateColor(STATE.clownPx, r, g, b);
+    STATE.picked.push({
+      r: r, g: g, b: b,
+      pct: 0, edge: false, frag: false, empty: false,
+      avgRun: 0, darkRatio: 0, near: 0,
+      docX: pt ? thumbToDocX(pt[0]) : -1,
+      docY: pt ? thumbToDocY(pt[1]) : -1,
+      pointReliable: !!pt,
+      located: !!pt,
+      manual: true,
+      checked: true,
+      name: ''
+    });
+    recalcNear(STATE.picked);
+    renderColors();
+    syncRunBtn();
+    if (pt) log('已添加 ' + rgbHex(r, g, b) + '  取样点 (' + pt[0] + ',' + pt[1] + ')', 'ok');
+    else log('已添加 ' + rgbHex(r, g, b) + '，但 clown 里找不到这个颜色', 'warn');
+  }
+
+  function applyManualHex(index, input) {
+    var item = STATE.picked[index];
+    var s = String(input.value || '').replace(/^#/, '').trim();
+    if (!/^[0-9a-fA-F]{6}$/.test(s)) {
+      input.classList.add('bad');
+      log('色值要写成 #RRGGBB', 'err');
+      return;
+    }
+    input.classList.remove('bad');
+    var r = parseInt(s.substr(0, 2), 16);
+    var g = parseInt(s.substr(2, 2), 16);
+    var b = parseInt(s.substr(4, 2), 16);
+
+    item.r = r;
+    item.g = g;
+    item.b = b;
+
+    var pt = locateColor(STATE.clownPx, r, g, b);
+    if (pt) {
+      item.docX = thumbToDocX(pt[0]);
+      item.docY = thumbToDocY(pt[1]);
+      item.located = true;
+      item.pointReliable = true;
+    } else {
+      item.docX = -1;
+      item.docY = -1;
+      item.located = false;
+      item.pointReliable = false;
+    }
+    recalcNear(STATE.picked);
+    renderColors();
+    log(pt ? '取样点已更新' : rgbHex(r, g, b) + ' 在 clown 里没找到', pt ? 'ok' : 'warn');
+  }
+
   function renderColors() {
     var box = $('colorList');
     box.innerHTML = '';
@@ -716,7 +867,7 @@
 
     STATE.picked.forEach(function (c, i) {
       var row = document.createElement('div');
-      row.className = 'crow';
+      row.className = 'crow' + (c.manual ? ' c-manual' : '');
 
       var cb = document.createElement('input');
       cb.type = 'checkbox';
@@ -734,29 +885,48 @@
       var meta = document.createElement('div');
       meta.className = 'c-meta';
 
-      var m1 = document.createElement('div');
-      m1.className = 'm1';
-      m1.textContent = rgbHex(c.r, c.g, c.b) + '   ' + c.pct.toFixed(2) + '%';
+      if (c.manual) {
+        var hexIn = document.createElement('input');
+        hexIn.type = 'text';
+        hexIn.className = 'c-hex';
+        hexIn.value = rgbHex(c.r, c.g, c.b);
+        hexIn.addEventListener('change', function () {
+          applyManualHex(i, hexIn);
+        });
+        meta.appendChild(hexIn);
 
-      var m2 = document.createElement('div');
-      m2.className = 'm2';
-      var tags = [];
-      if (c.empty) tags.push({ cls: 'tag', text: '空块' });
-      if (c.edge) tags.push({ cls: 'tag', text: '背景' });
-      if (c.frag) tags.push({ cls: 'tag', text: '过渡带' });
-      if (!c.frag && !c.edge && !c.empty) {
-        if (c.near < 30) tags.push({ cls: 'tag bad', text: '近色 ' + Math.round(c.near) });
-        else tags.push({ cls: 'tag dim', text: '邻距 ' + Math.round(c.near) });
-      }
-      tags.forEach(function (t) {
+        var st = document.createElement('div');
+        st.className = 'm2';
         var sp = document.createElement('span');
-        sp.className = t.cls;
-        sp.textContent = t.text;
-        m2.appendChild(sp);
-      });
+        sp.className = c.located ? 'tag dim' : 'tag bad';
+        sp.textContent = c.located ? '已定位' : '未找到';
+        st.appendChild(sp);
+        meta.appendChild(st);
+      } else {
+        var m1 = document.createElement('div');
+        m1.className = 'm1';
+        m1.textContent = rgbHex(c.r, c.g, c.b) + '   ' + c.pct.toFixed(2) + '%';
 
-      meta.appendChild(m1);
-      meta.appendChild(m2);
+        var m2 = document.createElement('div');
+        m2.className = 'm2';
+        var tags = [];
+        if (c.empty) tags.push({ cls: 'tag', text: '空块' });
+        if (c.edge) tags.push({ cls: 'tag', text: '背景' });
+        if (c.frag) tags.push({ cls: 'tag', text: '过渡带' });
+        if (!c.frag && !c.edge && !c.empty) {
+          if (c.near < 30) tags.push({ cls: 'tag bad', text: '近色 ' + Math.round(c.near) });
+          else tags.push({ cls: 'tag dim', text: '邻距 ' + Math.round(c.near) });
+        }
+        tags.forEach(function (t) {
+          var sp2 = document.createElement('span');
+          sp2.className = t.cls;
+          sp2.textContent = t.text;
+          m2.appendChild(sp2);
+        });
+
+        meta.appendChild(m1);
+        meta.appendChild(m2);
+      }
 
       var nm = document.createElement('input');
       nm.type = 'text';
@@ -791,6 +961,53 @@
     analyze.textContent = (v && msg) ? msg : '① 分析色块';
     if (v) $('runBtn').disabled = true;
     else syncRunBtn();
+    syncAddBtn();
+  }
+
+  /* ============================================================
+     文档切换监听
+     CEP 没有可靠的文档切换事件，直接轮询 docKey。
+     每次只是一次极轻的 evalScript 往返，900ms 一次，几乎无感。
+     ============================================================ */
+
+  var docWatchTimer = null;
+  var lastDocSwitch = 0;
+
+  function onDocChanged() {
+    if (Date.now() - lastDocSwitch < 1500) return;
+    lastDocSwitch = Date.now();
+    STATE.picked = [];
+    STATE.docId = null;
+    STATE.clownPx = null;
+    STATE.thumbW = 0;
+    STATE.thumbH = 0;
+    renderColors();
+    syncRunBtn();
+    syncAddBtn();
+    clearLog();
+    refreshLayers(true)
+      .then(function () {
+        log('检测到切换文档，图层已刷新 —— 请重新点「分析色块」', 'warn');
+      })
+      .catch(function () {
+        log('当前没有打开的文档', 'warn');
+      });
+  }
+
+  function startDocWatch() {
+    if (docWatchTimer !== null) return;
+    docWatchTimer = setInterval(function () {
+      if (STATE.busy) return;
+      evalScript('CS.docKey()')
+        .then(function (key) {
+          if (!STATE.docKey) { STATE.docKey = key; return; }
+          if (key !== STATE.docKey) {
+            STATE.docKey = key;
+            onDocChanged();
+          }
+        })
+        .catch(function () {});
+    }, 900);
   }
 
   /* ============================================================
@@ -821,6 +1038,7 @@
   bindSlider('minPct', 'minOut', function (v) { return (v / 100).toFixed(2) + '%'; });
 
   $('scanBtn').addEventListener('click', doScan);
+  $('addColorBtn').addEventListener('click', addManualColor);
   $('analyzeBtn').addEventListener('click', doAnalyze);
   $('runBtn').addEventListener('click', doGenerate);
 
@@ -841,6 +1059,8 @@
     })
     .then(function () {
       log('参数不用动，直接点「分析色块」。', 'ok');
+      syncAddBtn();
+      startDocWatch();
     })
     .catch(function (e) {
       log('初始化失败：' + e.message, 'err');
