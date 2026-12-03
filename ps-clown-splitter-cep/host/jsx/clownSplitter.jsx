@@ -116,6 +116,40 @@ CS.findById = function (root, id) {
     return null;
 };
 
+// 找某层的直接父组。KeyShot 输出里 clown 一定在 "Render Passes" 组内，
+// 隐藏 clown 这一层不够 —— 整组还会漏出来，所以要拿到父组。
+CS.findParent = function (root, childId) {
+    var target = Number(childId);
+    var stack = [];
+    var top = root.layers;
+    if (top) {
+        for (var i = 0; i < top.length; i++) stack.push({ node: top[i], parent: null });
+    }
+    var guard = 0;
+    while (stack.length > 0 && guard < 5000) {
+        guard++;
+        var cur = stack.pop();
+        var node = cur.node;
+        if (Number(node.id) === target) return cur.parent;
+        if (node.typename === "LayerSet") {
+            var kids = node.layers;
+            for (var k = 0; k < kids.length; k++) stack.push({ node: kids[k], parent: node });
+        }
+    }
+    return null;
+};
+
+// 当前前景色，供面板「手动添加色块」做默认值
+CS.foregroundHex = function () {
+    try {
+        var c = app.foregroundColor;
+        if (c && c.rgb) return String(c.rgb.hexValue);
+        return "";
+    } catch (e) {
+        return "";
+    }
+};
+
 CS.scanLayers = function () {
     try {
         if (app.documents.length === 0) {
@@ -357,12 +391,20 @@ CS.beginSplit = function (clownId, rgbaId, groupName, makeGroup) {
             groupId = Number(g.id);
         }
 
+        // clown 的父组（通常是 Render Passes），结束时按开关整组隐藏
+        var passGroup = CS.findParent(doc, clownId);
+        var passGroupId = passGroup ? Number(passGroup.id) : -1;
+        var passGroupPrev = passGroup ? passGroup.visible : true;
+
         CS.rangeMode = "";
         return CS.stringify({
             ok: true,
             groupId: groupId,
             clownWasVisible: clownPrev,
-            rgbaWasVisible: rgbaPrev
+            rgbaWasVisible: rgbaPrev,
+            passGroupId: passGroupId,
+            passGroupName: passGroup ? String(passGroup.name) : "",
+            passGroupWasVisible: passGroupPrev
         });
     } catch (e) {
         return CS.stringify({ ok: false, msg: CS.err(e) });
@@ -405,13 +447,13 @@ CS.splitOne = function (json) {
             if (wy > dh - 1) wy = dh - 1;
 
             usedTol = Math.round(Number(cfg.tolerance));
-            if (!(usedTol >= 0)) usedTol = 32;
+            if (!(usedTol >= 0)) usedTol = 12;
             if (usedTol > 255) usedTol = 255;
 
             magicWandSelect(wx, wy, usedTol, cfg.antialias !== false, cfg.contiguous === true);
         } else {
             usedTol = Math.round(Number(cfg.tolerance));
-            if (!(usedTol >= 1)) usedTol = 30;
+            if (!(usedTol >= 1)) usedTol = 12;
             if (usedTol > 200) usedTol = 200;
             selectColorRange(cfg.r, cfg.g, cfg.b, usedTol);
         }
@@ -456,7 +498,7 @@ CS.splitOne = function (json) {
     }
 };
 
-CS.endSplit = function (clownId, rgbaId, hideClown, clownPrev, rgbaPrev) {
+CS.endSplit = function (clownId, rgbaId, hidePass, clownPrev, rgbaPrev, passGroupId, passGroupPrev) {
     try {
         var doc = app.activeDocument;
         safeDeselect(doc);
@@ -465,9 +507,20 @@ CS.endSplit = function (clownId, rgbaId, hideClown, clownPrev, rgbaPrev) {
         if (rgba) rgba.visible = (rgbaPrev !== 0 && rgbaPrev !== false);
 
         var clown = CS.findById(doc, clownId);
-        if (clown) clown.visible = hideClown ? false : (clownPrev !== 0 && clownPrev !== false);
+        var parent = (passGroupId !== undefined && Number(passGroupId) > 0)
+            ? CS.findById(doc, passGroupId)
+            : null;
 
-        return CS.stringify({ ok: true });
+        if (hidePass) {
+            // 优先隐藏整个 Render Passes 组；clown 不在组里时才退回隐藏它自己
+            if (parent) parent.visible = false;
+            else if (clown) clown.visible = false;
+        } else {
+            if (clown) clown.visible = (clownPrev !== 0 && clownPrev !== false);
+            if (parent) parent.visible = (passGroupPrev !== 0 && passGroupPrev !== false);
+        }
+
+        return CS.stringify({ ok: true, hidGroup: !!(hidePass && parent) });
     } catch (e) {
         return CS.stringify({ ok: false, msg: CS.err(e) });
     }
@@ -476,6 +529,22 @@ CS.endSplit = function (clownId, rgbaId, hideClown, clownPrev, rgbaPrev) {
 // ------------------------------------------------------------
 //  环境自检
 // ------------------------------------------------------------
+
+// ------------------------------------------------------------
+//  文档标识
+//  面板每隔一秒轮询它，key 变了就说明用户切了文档，需要重扫图层。
+//  必须很轻 —— 这是一次 evalScript 往返。
+// ------------------------------------------------------------
+
+CS.docKey = function () {
+    try {
+        if (app.documents.length === 0) return "none";
+        var d = app.activeDocument;
+        return String(d.id) + "|" + String(d.name);
+    } catch (e) {
+        return "err";
+    }
+};
 
 CS.ping = function () {
     try {
