@@ -1,5 +1,7 @@
 # PS Clown Splitter
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 把 KeyShot 渲染的分层 PSD，按 clown pass 的色块自动拆成「每个材质一个图层」。
 
 KeyShot 在渲染输出里勾选 **Clown pass** + **Add to PSD**，会得到这样的结构：
@@ -122,4 +124,6 @@ python tools/preview_split.py test.psd out.png  # 生成抠图结果 contact she
 
 ## License
 
-MIT
+[MIT + No Capture License (MITNC-1.1)](LICENSE)（源码公开，非 OSI 开源）
+
+个人、公司、商业项目均可免费使用、修改、分发、出售；仅排除用公开数据训练通用 AI 模型、却限制公众研究或对前沿模型做 VIP 门控的 AI 实验室。完整条款以 [LICENSE](LICENSE) 为准，许可证原文见 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
